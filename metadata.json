@@ -1,0 +1,6 @@
+{
+  "name": "Ironclad",
+  "description": "Windows desktop productivity blocker enforcing Firefox policies, Windows hosts rules, and native process termination with Strict schedules, Limit session quotas, and anti-bypass Settings Locks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
