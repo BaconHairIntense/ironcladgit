@@ -37,14 +37,13 @@
     "wait-on": "^9.5.1"
   },
 "build": {
-  "publish": [
-    {
-      "provider": "github",
-      "owner": "BaconHairIntense",
-      "repo": "ironcladgit"
-    }
-  ]
-},
-    "tailwindcss": "^4.3.3",
-    "typescript": "^7.0.2",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "BaconHairIntense",
+        "repo": "ironcladgit"
+      }
+    ]
   }
+}
+
