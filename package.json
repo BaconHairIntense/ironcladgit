@@ -1,7 +1,7 @@
 {
   "name": "ironclad",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Local Windows desktop productivity blocker with Firefox policies, hosts enforcement, and process termination",
   "type": "module",
   "main": "dist-electron/electron/main.js",

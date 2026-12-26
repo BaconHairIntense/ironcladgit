@@ -173,6 +173,12 @@ export function Sidebar({
               </span>
             </div>
           )}
+          <div className="flex items-center justify-between">
+            <span>Version</span>
+            <span className="font-mono tabular-nums text-[#8E98A8]">
+              v{typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0'}
+            </span>
+          </div>
         </div>
       </div>
     </aside>
