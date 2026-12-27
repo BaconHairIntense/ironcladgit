@@ -114,6 +114,7 @@ function createBrowserLocalAdapter(): ElectronAPI {
         lastError: null,
         lastTerminatedProcesses: [],
         overlayWatcherActive: false,
+        overlayWatcherError: null,
         overlayCurrentlyVisible: false,
         overlayMatchedTarget: null,
         overlayMatchedBlockName: null,

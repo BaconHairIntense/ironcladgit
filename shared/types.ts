@@ -141,6 +141,7 @@ export interface RuntimeStatus {
   lastError: string | null;
   lastTerminatedProcesses: TerminatedProcessEvent[];
   overlayWatcherActive: boolean;
+  overlayWatcherError: string | null;
   overlayCurrentlyVisible: boolean;
   overlayMatchedTarget: string | null;
   overlayMatchedBlockName: string | null;

@@ -7,19 +7,22 @@ import type { ActiveWindowSnapshot } from '../shared/types';
 
 export const OVERLAY_WINDOW_TITLE = 'Ironclad Blackout Overlay';
 
-const WATCHER_PS_SCRIPT = `
-param(
+const WATCHER_PS_SCRIPT = `param(
   [string]$OverlayTitle = "Ironclad Blackout Overlay",
   [int]$PollMs = 300
 )
 
-$ErrorActionPreference = "SilentlyContinue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
+try {
+  Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+  Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+} catch {
+  [Console]::Error.WriteLine("Failed to load UIAutomation assemblies: " + $_.Exception.Message)
+  exit 1
+}
 
-$csharp = @"
+$csharp = @'
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -62,7 +65,6 @@ public static class IroncladWin32 {
 
     public static void EnablePerMonitorDpi() {
         try {
-            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
             SetProcessDpiAwarenessContext(new IntPtr(-4));
         } catch { }
     }
@@ -75,7 +77,6 @@ public static class IroncladWin32 {
 
     public static RECT GetExactBounds(IntPtr hWnd) {
         RECT rect;
-        // DWMWA_EXTENDED_FRAME_BOUNDS (9) excludes invisible Windows 10/11 shadow borders
         int hr = DwmGetWindowAttribute(hWnd, 9, out rect, Marshal.SizeOf(typeof(RECT)));
         if (hr == 0 && (rect.Right - rect.Left) > 0 && (rect.Bottom - rect.Top) > 0) {
             return rect;
@@ -84,15 +85,24 @@ public static class IroncladWin32 {
         return rect;
     }
 }
-"@
+'@
 
-Add-Type -TypeDefinition $csharp -Language CSharp
-[IroncladWin32]::EnablePerMonitorDpi()
+try {
+  Add-Type -TypeDefinition $csharp -Language CSharp -ErrorAction Stop
+  [IroncladWin32]::EnablePerMonitorDpi()
+} catch {
+  [Console]::Error.WriteLine("Failed to initialize Win32 helper: " + $_.Exception.Message)
+  exit 1
+}
+
+$ErrorActionPreference = "SilentlyContinue"
 
 $browserProcs = @(
   "firefox", "librewolf", "zen", "waterfox", "floorp",
   "chrome", "msedge", "brave", "vivaldi", "opera"
 )
+
+$geckoProcs = @("firefox", "librewolf", "zen", "waterfox", "floorp")
 
 $urlBarIdCond = New-Object System.Windows.Automation.PropertyCondition(
   [System.Windows.Automation.AutomationElement]::AutomationIdProperty,
@@ -104,23 +114,33 @@ $editTypeCond = New-Object System.Windows.Automation.PropertyCondition(
   [System.Windows.Automation.ControlType]::Edit
 )
 
+function Get-ElementValue($el) {
+  if ($null -eq $el) { return "" }
+  $patternObj = $null
+  if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$patternObj)) {
+    $vp = [System.Windows.Automation.ValuePattern]$patternObj
+    if ($null -ne $vp -and $null -ne $vp.Current.Value) {
+      return [string]$vp.Current.Value
+    }
+  }
+  return ""
+}
+
 function Get-BrowserUrl([IntPtr]$hwnd, [string]$procBase) {
   try {
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
     if ($null -eq $root) { return "" }
 
-    # Fast path for Mozilla Firefox & Gecko forks: exact AutomationId "urlbar-input"
-    if ($procBase -in @("firefox", "librewolf", "zen", "waterfox", "floorp")) {
+    if ($geckoProcs -contains $procBase) {
       $urlNode = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $urlBarIdCond)
       if ($null -ne $urlNode) {
-        $vp = $urlNode.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-        if ($null -ne $vp -and $vp.Current.Value) {
-          return [string]$vp.Current.Value
+        $val = Get-ElementValue $urlNode
+        if (-not [string]::IsNullOrWhiteSpace($val)) {
+          return $val
         }
       }
     }
 
-    # Generic fallback across Chromium / Firefox layouts
     $edits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $editTypeCond)
     if ($null -ne $edits) {
       $limit = [Math]::Min($edits.Count, 12)
@@ -128,14 +148,11 @@ function Get-BrowserUrl([IntPtr]$hwnd, [string]$procBase) {
         $el = $edits.Item($i)
         $name = ""
         try { $name = [string]$el.Current.Name } catch { }
-        $isAddressBar = ($name -match "(?i)address|search with|enter address|url|location")
-        if ($isAddressBar) {
-          try {
-            $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-            if ($null -ne $vp -and $vp.Current.Value) {
-              return [string]$vp.Current.Value
-            }
-          } catch { }
+        if ($name -match "(?i)address|search with|enter address|url|location") {
+          $val = Get-ElementValue $el
+          if (-not [string]::IsNullOrWhiteSpace($val)) {
+            return $val
+          }
         }
       }
     }
@@ -143,11 +160,16 @@ function Get-BrowserUrl([IntPtr]$hwnd, [string]$procBase) {
   return ""
 }
 
+# Signal to Node main process that UIAutomation & Win32 compiled cleanly
+[Console]::Out.WriteLine('{"__ready":true}')
+[Console]::Out.Flush()
+
 $lastTrackedHwnd = [IntPtr]::Zero
 $lastCachedHwnd = [IntPtr]::Zero
 $lastCachedTitle = ""
 $lastCachedUrl = ""
-$lastUrlCheckTicks = 0L
+[int64]$lastUrlCheckTicks = 0
+[int64]$cacheTtlTicks = 9000000
 
 while ($true) {
   try {
@@ -156,7 +178,6 @@ while ($true) {
 
     if ($fg -ne [IntPtr]::Zero) {
       $fgTitle = [IroncladWin32]::GetTitle($fg)
-      # If user clicked our own blackout overlay, keep tracking the underlying target window
       if ($fgTitle -eq $OverlayTitle) {
         if ($lastTrackedHwnd -ne [IntPtr]::Zero -and
             [IroncladWin32]::IsWindow($lastTrackedHwnd) -and
@@ -183,8 +204,15 @@ while ($true) {
     $procBase = ""
     try {
       $procObj = [System.Diagnostics.Process]::GetProcessById([int]$winPid)
-      $procBase = $procObj.ProcessName.ToLowerInvariant()
+      if ($null -ne $procObj) {
+        $procBase = $procObj.ProcessName.ToLowerInvariant()
+      }
     } catch { }
+
+    $procName = ""
+    if (-not [string]::IsNullOrEmpty($procBase)) {
+      $procName = "$procBase.exe"
+    }
 
     $title = [IroncladWin32]::GetTitle($target)
     $isMin = [IroncladWin32]::IsIconic($target)
@@ -193,9 +221,9 @@ while ($true) {
 
     $url = ""
     if ($isBrowser -and -not $isMin) {
-      $nowTicks = [DateTime]::UtcNow.Ticks
+      [int64]$nowTicks = [DateTime]::UtcNow.Ticks
       $titleChanged = ($target -ne $lastCachedHwnd) -or ($title -ne $lastCachedTitle)
-      $staleCache = (($nowTicks - $lastUrlCheckTicks) -gt 9000000L) # 900ms refresh even if title didn't change
+      $staleCache = (($nowTicks - $lastUrlCheckTicks) -gt $cacheTtlTicks)
       if ($titleChanged -or $staleCache -or [string]::IsNullOrEmpty($lastCachedUrl)) {
         $url = Get-BrowserUrl $target $procBase
         $lastCachedHwnd = $target
@@ -207,23 +235,26 @@ while ($true) {
       }
     }
 
-    $payload = @{
+    $boundsObj = @{
+      x = [int]$rect.Left
+      y = [int]$rect.Top
+      width = [int][Math]::Max(0, $rect.Right - $rect.Left)
+      height = [int][Math]::Max(0, $rect.Bottom - $rect.Top)
+    }
+
+    $payloadObj = @{
       hwnd = $target.ToInt64().ToString()
       pid = [int]$winPid
-      processName = if ($procBase) { "$procBase.exe" } else { "" }
+      processName = $procName
       title = $title
       url = $url
       isBrowser = [bool]$isBrowser
       isMinimized = [bool]$isMin
-      bounds = @{
-        x = $rect.Left
-        y = $rect.Top
-        width = [Math]::Max(0, $rect.Right - $rect.Left)
-        height = [Math]::Max(0, $rect.Bottom - $rect.Top)
-      }
-    } | ConvertTo-Json -Compress
+      bounds = $boundsObj
+    }
 
-    [Console]::Out.WriteLine($payload)
+    $json = $payloadObj | ConvertTo-Json -Compress -Depth 4
+    [Console]::Out.WriteLine($json)
     [Console]::Out.Flush()
   } catch {
     [Console]::Out.WriteLine("null")
@@ -234,13 +265,24 @@ while ($true) {
 }
 `;
 
+function resolveWindowsPowerShellPath(): string {
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  const fullPath = path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  if (fs.existsSync(fullPath)) {
+    return fullPath;
+  }
+  return 'powershell.exe';
+}
+
 export class WindowsOverlayWatcher extends EventEmitter {
   private readonly scriptPath: string;
   private child: ChildProcess | null = null;
   private running = false;
+  private ready = false;
   private restartCount = 0;
   private restartTimer: NodeJS.Timeout | null = null;
   private lastWindow: ActiveWindowSnapshot | null = null;
+  private lastError: string | null = null;
 
   constructor(userDataDir: string) {
     super();
@@ -249,7 +291,11 @@ export class WindowsOverlayWatcher extends EventEmitter {
   }
 
   public isActive(): boolean {
-    return this.running && this.child !== null && !this.child.killed;
+    return this.running && this.ready && this.child !== null && !this.child.killed;
+  }
+
+  public getLastError(): string | null {
+    return this.lastError;
   }
 
   public getLastWindow(): ActiveWindowSnapshot | null {
@@ -260,14 +306,24 @@ export class WindowsOverlayWatcher extends EventEmitter {
     if (process.platform !== 'win32') {
       return;
     }
-    if (this.running) return;
+    if (this.running && this.child && !this.child.killed) {
+      return;
+    }
     this.running = true;
+    this.ready = false;
+    this.lastError = null;
     this.restartCount = 0;
     this.spawnWorker();
   }
 
+  public restart(): void {
+    this.stop();
+    this.start();
+  }
+
   public stop(): void {
     this.running = false;
+    this.ready = false;
     this.lastWindow = null;
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
@@ -281,7 +337,7 @@ export class WindowsOverlayWatcher extends EventEmitter {
       }
       this.child = null;
     }
-    this.emit('status', false);
+    this.emit('status', false, this.lastError);
   }
 
   private spawnWorker(): void {
@@ -289,13 +345,18 @@ export class WindowsOverlayWatcher extends EventEmitter {
 
     try {
       fs.writeFileSync(this.scriptPath, WATCHER_PS_SCRIPT, 'utf8');
-    } catch {
-      this.emit('status', false);
+    } catch (err) {
+      this.lastError =
+        err instanceof Error ? `Cannot write watcher script: ${err.message}` : 'Cannot write watcher script.';
+      this.emit('status', false, this.lastError);
       return;
     }
 
+    const psExe = resolveWindowsPowerShellPath();
+    let stderrBuffer = '';
+
     const child = spawn(
-      'powershell.exe',
+      psExe,
       [
         '-NoProfile',
         '-NonInteractive',
@@ -318,7 +379,22 @@ export class WindowsOverlayWatcher extends EventEmitter {
     );
 
     this.child = child;
-    this.emit('status', true);
+    this.ready = false;
+
+    if (child.stderr) {
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', (chunk: string) => {
+        stderrBuffer = `${stderrBuffer}${chunk}`.slice(-1000);
+        const firstLine = stderrBuffer
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find(Boolean);
+        if (firstLine) {
+          this.lastError = firstLine;
+          this.emit('status', this.isActive(), this.lastError);
+        }
+      });
+    }
 
     if (child.stdout) {
       const rl = readline.createInterface({ input: child.stdout });
@@ -326,26 +402,53 @@ export class WindowsOverlayWatcher extends EventEmitter {
         const trimmed = line.trim();
         if (!trimmed) return;
         if (trimmed === 'null') {
+          if (!this.ready) {
+            this.ready = true;
+            this.lastError = null;
+            this.emit('status', true, null);
+          }
           this.lastWindow = null;
           this.emit('window', null);
           return;
         }
         try {
-          const parsed = JSON.parse(trimmed) as ActiveWindowSnapshot;
-          this.lastWindow = parsed;
+          const parsed = JSON.parse(trimmed) as Partial<ActiveWindowSnapshot> & { __ready?: boolean };
+          if (parsed.__ready) {
+            this.ready = true;
+            this.lastError = null;
+            this.restartCount = 0;
+            this.emit('status', true, null);
+            return;
+          }
+          if (!this.ready) {
+            this.ready = true;
+            this.lastError = null;
+            this.emit('status', true, null);
+          }
+          this.lastWindow = parsed as ActiveWindowSnapshot;
           this.restartCount = 0;
-          this.emit('window', parsed);
+          this.emit('window', this.lastWindow);
         } catch {
-          // Ignore malformed or partial lines
+          // Ignore non-JSON lines
         }
       });
     }
 
-    child.on('exit', () => {
+    child.on('exit', (code) => {
       if (this.child === child) {
         this.child = null;
       }
-      this.emit('status', false);
+      this.ready = false;
+
+      if (this.running) {
+        const errDetail = stderrBuffer
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find(Boolean);
+        this.lastError = errDetail || `UI Automation watcher exited (code ${code ?? 'unknown'}).`;
+      }
+
+      this.emit('status', false, this.lastError);
 
       if (this.running && this.restartCount < 5) {
         this.restartCount += 1;
@@ -356,11 +459,13 @@ export class WindowsOverlayWatcher extends EventEmitter {
       }
     });
 
-    child.on('error', () => {
+    child.on('error', (err) => {
       if (this.child === child) {
         this.child = null;
       }
-      this.emit('status', false);
+      this.ready = false;
+      this.lastError = `Failed to launch PowerShell: ${err.message}`;
+      this.emit('status', false, this.lastError);
     });
   }
 }

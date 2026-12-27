@@ -41,6 +41,7 @@ let runtimeStatus: RuntimeStatus = {
   lastError: null,
   lastTerminatedProcesses: [],
   overlayWatcherActive: false,
+  overlayWatcherError: null,
   overlayCurrentlyVisible: false,
   overlayMatchedTarget: null,
   overlayMatchedBlockName: null,
@@ -119,17 +120,20 @@ function evaluateOverlayForWindow(activeWin: ActiveWindowSnapshot | null): void 
   const nextTarget = overlayManager.getMatchedTarget();
   const nextBlock = overlayManager.getMatchedBlockName();
   const nextWatcherActive = overlayWatcher.isActive();
+  const nextWatcherError = overlayWatcher.getLastError();
 
   const changed =
     runtimeStatus.overlayCurrentlyVisible !== nextVisible ||
     runtimeStatus.overlayMatchedTarget !== nextTarget ||
     runtimeStatus.overlayMatchedBlockName !== nextBlock ||
-    runtimeStatus.overlayWatcherActive !== nextWatcherActive;
+    runtimeStatus.overlayWatcherActive !== nextWatcherActive ||
+    runtimeStatus.overlayWatcherError !== nextWatcherError;
 
   if (changed) {
     runtimeStatus = {
       ...runtimeStatus,
       overlayWatcherActive: nextWatcherActive,
+      overlayWatcherError: nextWatcherError,
       overlayCurrentlyVisible: nextVisible,
       overlayMatchedTarget: nextTarget,
       overlayMatchedBlockName: nextBlock,
@@ -228,6 +232,7 @@ async function runEnforcementCycle(forceFileWrite: boolean = false): Promise<voi
       lastError: report.error,
       lastTerminatedProcesses: mergedTerminations,
       overlayWatcherActive: overlayWatcher.isActive(),
+      overlayWatcherError: overlayWatcher.getLastError(),
       overlayCurrentlyVisible: overlayManager.isVisible(),
       overlayMatchedTarget: overlayManager.getMatchedTarget(),
       overlayMatchedBlockName: overlayManager.getMatchedBlockName(),
@@ -409,6 +414,10 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('ironclad:force-sync', async (): Promise<ActionResult> => {
+    const method = store.getConfig().system.enforcementMethod;
+    if ((method === 'overlay' || method === 'both') && !overlayWatcher.isActive()) {
+      overlayWatcher.restart();
+    }
     await runEnforcementCycle(true);
     return { ok: true, data: buildSnapshot() };
   });
@@ -482,10 +491,11 @@ if (!gotSingleInstanceLock) {
       evaluateOverlayForWindow(win);
     });
 
-    overlayWatcher.on('status', (active: boolean) => {
+    overlayWatcher.on('status', (active: boolean, errorMsg: string | null) => {
       runtimeStatus = {
         ...runtimeStatus,
         overlayWatcherActive: active,
+        overlayWatcherError: errorMsg,
       };
       broadcastState();
     });

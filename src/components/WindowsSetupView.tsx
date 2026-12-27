@@ -387,7 +387,9 @@ export function WindowsSetupView({
                     ? 'text-[#646E7D]'
                     : runtime.overlayWatcherActive
                       ? 'text-[#22C55E]'
-                      : 'text-[#8E98A8]'
+                      : runtime.overlayWatcherError
+                        ? 'text-[#EF4444]'
+                        : 'text-[#8E98A8]'
                 }`}
               >
                 {!usesOverlay
@@ -395,10 +397,17 @@ export function WindowsSetupView({
                   : runtime.isElectron
                     ? runtime.overlayWatcherActive
                       ? 'Watching Firefox & Windows'
-                      : 'Starting...'
+                      : runtime.overlayWatcherError
+                        ? 'Failed (see error below)'
+                        : 'Starting...'
                     : 'Active on Windows Electron'}
               </span>
             </div>
+            {usesOverlay && runtime.overlayWatcherError && (
+              <div className="p-2.5 rounded bg-[#EF4444]/10 border border-[#EF4444]/40 text-xs font-mono text-[#FCA5A5] break-words">
+                {runtime.overlayWatcherError}
+              </div>
+            )}
             <div className="flex items-center justify-between gap-4">
               <span className="text-[#8E98A8]">Windows Admin Privileges</span>
               <span
