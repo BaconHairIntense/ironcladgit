@@ -201,6 +201,7 @@ export default function App() {
         activeSection={activeSection}
         onSelectSection={setActiveSection}
         activeBlockCount={enforcementSummary.activeBlockCount}
+        enforcementMethod={snapshot.system.enforcementMethod}
         lock={snapshot.lock}
         runtime={snapshot.runtime}
         nowMs={nowMs}
@@ -222,6 +223,7 @@ export default function App() {
               blocks={snapshot.blocks}
               summary={enforcementSummary}
               isLocked={snapshot.lock.isLocked}
+              system={snapshot.system}
               runtime={snapshot.runtime}
               onCreateBlock={handleOpenCreate}
               onEditBlock={(block) => setEditorState({ open: true, block })}

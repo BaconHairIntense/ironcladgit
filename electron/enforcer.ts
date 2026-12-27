@@ -217,40 +217,68 @@ export class WindowsEnforcer {
     activeDomains: string[],
     activeApps: string[],
     firefoxInstallPath: string,
-    forceFileWrite: boolean = false,
+    options: {
+      enforcementMethod: 'overlay' | 'system' | 'both';
+      overlayAppAction: 'overlay' | 'taskkill';
+      forceFileWrite?: boolean;
+    },
   ): Promise<SyncReport> {
     const isAdmin = await this.checkAdminPrivileges();
     const hostsPath = this.getHostsPath();
     const firefoxDetection = this.detectFirefoxDirectory(firefoxInstallPath);
     const firefoxPolicyPath = this.getFirefoxPolicyPath(firefoxDetection.dir);
 
-    const domainsKey = activeDomains.join(',');
+    const useSystemFiles =
+      options.enforcementMethod === 'system' || options.enforcementMethod === 'both';
+    const effectiveDomains = useSystemFiles ? activeDomains : [];
+    const domainsKey = `${useSystemFiles ? 'sys' : 'ovl'}:${effectiveDomains.join(',')}`;
+
     const shouldWriteFiles =
-      forceFileWrite ||
+      Boolean(options.forceFileWrite) ||
       domainsKey !== this.lastAppliedDomainsKey ||
       firefoxDetection.dir !== this.lastAppliedFirefoxPath;
 
     let error: string | null = null;
 
     if (shouldWriteFiles) {
-      try {
-        await this.syncHostsFile(activeDomains);
-        if (firefoxDetection.exists) {
-          this.syncFirefoxPolicies(activeDomains, firefoxDetection.dir);
+      if (useSystemFiles) {
+        try {
+          await this.syncHostsFile(effectiveDomains);
+          if (firefoxDetection.exists) {
+            this.syncFirefoxPolicies(effectiveDomains, firefoxDetection.dir);
+          }
+          this.lastAppliedDomainsKey = domainsKey;
+          this.lastAppliedFirefoxPath = firefoxDetection.dir;
+        } catch (err) {
+          error = err instanceof Error ? err.message : String(err);
+        }
+      } else {
+        // Pure overlay mode: best-effort cleanup of any previously written Ironclad entries
+        // without surfacing an Admin error if running unprivileged.
+        try {
+          await this.syncHostsFile([]);
+          if (firefoxDetection.exists) {
+            this.syncFirefoxPolicies([], firefoxDetection.dir);
+          }
+        } catch {
+          // Non-fatal in overlay mode (no Admin privileges required)
         }
         this.lastAppliedDomainsKey = domainsKey;
         this.lastAppliedFirefoxPath = firefoxDetection.dir;
-      } catch (err) {
-        error = err instanceof Error ? err.message : String(err);
       }
     }
 
+    const shouldTaskkill =
+      options.enforcementMethod !== 'overlay' || options.overlayAppAction === 'taskkill';
+
     let terminated: TerminatedProcessEvent[] = [];
-    try {
-      terminated = await this.enforceProcessBlocks(activeApps);
-    } catch (err) {
-      if (!error) {
-        error = err instanceof Error ? err.message : String(err);
+    if (shouldTaskkill) {
+      try {
+        terminated = await this.enforceProcessBlocks(activeApps);
+      } catch (err) {
+        if (!error) {
+          error = err instanceof Error ? err.message : String(err);
+        }
       }
     }
 

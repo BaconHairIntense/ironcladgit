@@ -72,7 +72,14 @@ export interface PublicLockState {
   isLocked: boolean;
 }
 
+export type EnforcementMethod = 'overlay' | 'system' | 'both';
+export type OverlayCoverage = 'window' | 'fullscreen';
+export type OverlayAppAction = 'overlay' | 'taskkill';
+
 export interface SystemConfig {
+  enforcementMethod: EnforcementMethod;
+  overlayCoverage: OverlayCoverage;
+  overlayAppAction: OverlayAppAction;
   firefoxInstallPath: string;
   minimizeToTrayOnClose: boolean;
   launchAtStartup: boolean;
@@ -91,6 +98,37 @@ export interface TerminatedProcessEvent {
   at: number;
 }
 
+export interface WindowBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ActiveWindowSnapshot {
+  hwnd: string;
+  pid: number;
+  processName: string;
+  title: string;
+  url: string;
+  isBrowser: boolean;
+  isMinimized: boolean;
+  bounds: WindowBounds;
+}
+
+export interface OverlayMatchResult {
+  blockId: string;
+  blockName: string;
+  blockMode: BlockMode;
+  matchedTarget: string;
+  targetType: 'website' | 'app';
+  stateLabel: BlockStateLabel;
+  detailText: string;
+  canStartSession: boolean;
+  sessionDurationMinutes: number;
+  cooldownRemainingSeconds: number;
+}
+
 export interface RuntimeStatus {
   isElectron: boolean;
   platform: string;
@@ -102,6 +140,10 @@ export interface RuntimeStatus {
   lastSyncAt: number | null;
   lastError: string | null;
   lastTerminatedProcesses: TerminatedProcessEvent[];
+  overlayWatcherActive: boolean;
+  overlayCurrentlyVisible: boolean;
+  overlayMatchedTarget: string | null;
+  overlayMatchedBlockName: string | null;
 }
 
 export interface RunningProcess {
@@ -177,6 +219,7 @@ export interface ElectronAPI {
   updateSystemConfig: (partial: Partial<SystemConfig>) => Promise<ActionResult>;
   listRunningProcesses: () => Promise<ActionResult<RunningProcess[]>>;
   forceSync: () => Promise<ActionResult>;
+  testOverlay: () => Promise<ActionResult<null>>;
   relaunchAsAdmin: () => Promise<ActionResult<null>>;
   detectFirefoxPath: () => Promise<ActionResult<{ path: string | null; exists: boolean }>>;
   onStateChange: (callback: (snapshot: AppStateSnapshot) => void) => () => void;

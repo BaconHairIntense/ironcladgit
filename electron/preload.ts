@@ -17,6 +17,7 @@ const electronAPI: ElectronAPI = {
   updateSystemConfig: (partial) => ipcRenderer.invoke('ironclad:update-system', partial),
   listRunningProcesses: () => ipcRenderer.invoke('ironclad:list-processes'),
   forceSync: () => ipcRenderer.invoke('ironclad:force-sync'),
+  testOverlay: () => ipcRenderer.invoke('ironclad:test-overlay'),
   relaunchAsAdmin: () => ipcRenderer.invoke('ironclad:relaunch-admin'),
   detectFirefoxPath: () => ipcRenderer.invoke('ironclad:detect-firefox'),
   onStateChange: (callback) => {

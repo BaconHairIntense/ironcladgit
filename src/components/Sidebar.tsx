@@ -1,6 +1,6 @@
 import { Lock, Shield, Terminal, Unlock } from 'lucide-react';
 import { formatDurationCompact } from '../../shared/engine';
-import type { PublicLockState, RuntimeStatus } from '../../shared/types';
+import type { EnforcementMethod, PublicLockState, RuntimeStatus } from '../../shared/types';
 
 export type NavSection = 'blocks' | 'lock' | 'windows';
 
@@ -8,6 +8,7 @@ interface SidebarProps {
   activeSection: NavSection;
   onSelectSection: (section: NavSection) => void;
   activeBlockCount: number;
+  enforcementMethod: EnforcementMethod;
   lock: PublicLockState;
   runtime: RuntimeStatus;
   nowMs: number;
@@ -19,6 +20,7 @@ export function Sidebar({
   activeSection,
   onSelectSection,
   activeBlockCount,
+  enforcementMethod,
   lock,
   runtime,
   nowMs,
@@ -160,12 +162,22 @@ export function Sidebar({
 
         <div className="pt-2 border-t border-[#262C36] space-y-1 text-xs text-[#646E7D]">
           <div className="flex items-center justify-between">
+            <span>Method</span>
+            <span className="text-[#CBD2DC]">
+              {enforcementMethod === 'overlay'
+                ? 'Blackout Overlay'
+                : enforcementMethod === 'both'
+                  ? 'Overlay + System'
+                  : 'System Policy'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
             <span>Runtime</span>
             <span className="text-[#8E98A8]">
               {runtime.isElectron ? 'Windows Electron' : 'UI Preview'}
             </span>
           </div>
-          {runtime.isElectron && (
+          {runtime.isElectron && enforcementMethod !== 'overlay' && (
             <div className="flex items-center justify-between">
               <span>Privileges</span>
               <span className={runtime.isAdmin ? 'text-[#22C55E]' : 'text-[#EF4444]'}>

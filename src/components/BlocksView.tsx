@@ -22,6 +22,7 @@ import type {
   EnforcementSummary,
   EvaluatedBlockStatus,
   RuntimeStatus,
+  SystemConfig,
 } from '../../shared/types';
 
 type FilterMode = 'all' | 'strict' | 'limit' | 'active';
@@ -30,6 +31,7 @@ interface BlocksViewProps {
   blocks: BlockRule[];
   summary: EnforcementSummary;
   isLocked: boolean;
+  system: SystemConfig;
   runtime: RuntimeStatus;
   onCreateBlock: () => void;
   onEditBlock: (block: BlockRule) => void;
@@ -62,6 +64,7 @@ export function BlocksView({
   blocks,
   summary,
   isLocked,
+  system,
   runtime,
   onCreateBlock,
   onEditBlock,
@@ -107,7 +110,7 @@ export function BlocksView({
             <span className="mx-2 text-[#343C49]" aria-hidden="true">
               ·
             </span>
-            Real Windows hosts editing, Firefox policies.json writing, and taskkill enforcement run
+            Real Windows Blackout Overlay (UI Automation) and OS hosts/policy enforcement run
             locally inside the Windows Electron desktop app.
           </div>
           <button
@@ -115,13 +118,13 @@ export function BlocksView({
             onClick={onNavigateWindowsSetup}
             className="text-xs font-medium text-[#F59E0B] hover:text-[#FBBF24] transition-colors whitespace-nowrap shrink-0"
           >
-            View Windows Build Guide
+            Configure Blocking Method
           </button>
         </div>
       )}
 
-      {/* Privilege warning when running inside Electron without Administrator rights */}
-      {runtime.isElectron && !runtime.isAdmin && (
+      {/* Privilege warning only when System Hosts/Policy mode is enabled without Admin rights */}
+      {runtime.isElectron && !runtime.isAdmin && system.enforcementMethod !== 'overlay' && (
         <div className="px-4 py-3 rounded-md bg-[#171B21] border border-[#EF4444]/40 flex flex-wrap items-center justify-between gap-4">
           <div className="text-xs text-[#F1F3F5] leading-relaxed">
             <span className="font-semibold text-[#EF4444]">Administrator Privileges Required</span>
@@ -129,8 +132,8 @@ export function BlocksView({
               ·
             </span>
             <span className="text-[#8E98A8]">
-              Windows requires elevation to write to the hosts file and Firefox distribution
-              policies.
+              System Hosts + Policy mode requires elevation. Switch to Blackout Overlay mode or
+              relaunch as Admin.
             </span>
           </div>
           <button
@@ -138,7 +141,7 @@ export function BlocksView({
             onClick={onNavigateWindowsSetup}
             className="text-xs font-medium text-[#F59E0B] hover:text-[#FBBF24] transition-colors whitespace-nowrap shrink-0"
           >
-            Elevate in Windows Setup
+            Open Windows Setup
           </button>
         </div>
       )}
@@ -162,7 +165,7 @@ export function BlocksView({
           </div>
         </div>
         <div className="px-5 py-4">
-          <div className="text-xs text-[#8E98A8]">Firefox & Hosts Domains</div>
+          <div className="text-xs text-[#8E98A8]">Blocked Websites</div>
           <div className="mt-1 text-2xl font-mono font-semibold tabular-nums text-[#F1F3F5]">
             {summary.activeBlockedDomains.length}
           </div>

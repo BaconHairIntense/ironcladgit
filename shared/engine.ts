@@ -1,8 +1,11 @@
 import type {
+  ActiveWindowSnapshot,
   BlockRule,
   EnforcementSummary,
   EvaluatedBlockStatus,
   LimitRuntimeState,
+  OverlayAppAction,
+  OverlayMatchResult,
   PersistedConfig,
   StoredLockConfig,
   TimeWindow,
@@ -63,6 +66,9 @@ export function createDefaultConfig(): PersistedConfig {
       unlockedUntil: null,
     },
     system: {
+      enforcementMethod: 'overlay',
+      overlayCoverage: 'window',
+      overlayAppAction: 'overlay',
       firefoxInstallPath: DEFAULT_FIREFOX_DIR,
       minimizeToTrayOnClose: true,
       launchAtStartup: false,
@@ -581,4 +587,120 @@ export function formatScheduleSummary(block: BlockRule): string {
       : block.strictConfig.windows.map((w) => `${w.start}–${w.end}`).join(', ');
 
   return `${dayLabel} · ${winText}`;
+}
+
+/**
+ * Extracts a normalized hostname from a browser address bar string
+ * (handles values with or without https://, paths, query strings, or ports).
+ */
+export function extractHostFromBrowserUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (/^(about:|chrome:|edge:|moz-extension:|file:|view-source:)/i.test(trimmed)) {
+    return null;
+  }
+  // Ignore search bar sentences containing spaces
+  if (/\s/.test(trimmed)) {
+    return null;
+  }
+  return normalizeDomain(trimmed);
+}
+
+/**
+ * Checks if a browser hostname matches a blocked root domain (exact or subdomain).
+ */
+export function domainMatchesBlocked(currentHost: string, blockedDomain: string): boolean {
+  const normCurrent = normalizeDomain(currentHost);
+  const normBlocked = normalizeDomain(blockedDomain);
+  if (!normCurrent || !normBlocked) return false;
+  return normCurrent === normBlocked || normCurrent.endsWith(`.${normBlocked}`);
+}
+
+/**
+ * Conservative title-only fallback used ONLY when UI Automation could not read
+ * the browser address bar string (e.g., transient focus transition).
+ */
+function windowTitleMatchesDomain(title: string, blockedDomain: string): boolean {
+  const lowerTitle = title.toLowerCase();
+  const norm = normalizeDomain(blockedDomain);
+  if (!norm) return false;
+
+  if (lowerTitle.includes(norm)) return true;
+
+  const baseName = norm.split('.')[0] ?? '';
+  // Require at least 4 chars for brand-name word boundary matching to avoid false positives (e.g. x.com)
+  if (baseName.length >= 4) {
+    const escaped = baseName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const wordRe = new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i');
+    if (wordRe.test(lowerTitle)) return true;
+  }
+
+  return false;
+}
+
+/**
+ * Evaluates a live foreground Windows window snapshot against all currently active blocks.
+ * Returns the first matching block rule metadata for the Blackout Overlay, or null if allowed.
+ */
+export function matchActiveWindowAgainstBlocks(
+  win: ActiveWindowSnapshot | null,
+  blocks: BlockRule[],
+  blockStatuses: Record<string, EvaluatedBlockStatus>,
+  overlayAppAction: OverlayAppAction,
+): OverlayMatchResult | null {
+  if (!win || win.isMinimized) return null;
+
+  const procLower = win.processName.toLowerCase();
+  const browserHost = win.isBrowser ? extractHostFromBrowserUrl(win.url) : null;
+
+  for (const block of blocks) {
+    const status = blockStatuses[block.id];
+    if (!status || !status.isBlockedNow) continue;
+
+    // 1. Check browser website match (primary: exact UIA address bar host; fallback: window title if URL empty)
+    if (win.isBrowser && block.websites.length > 0) {
+      for (const site of block.websites) {
+        const matched = browserHost
+          ? domainMatchesBlocked(browserHost, site)
+          : !win.url.trim() && windowTitleMatchesDomain(win.title, site);
+
+        if (matched) {
+          return {
+            blockId: block.id,
+            blockName: block.name,
+            blockMode: block.mode,
+            matchedTarget: site,
+            targetType: 'website',
+            stateLabel: status.stateLabel,
+            detailText: status.detailText,
+            canStartSession: status.canStartSession,
+            sessionDurationMinutes: block.limitConfig.sessionDurationMinutes,
+            cooldownRemainingSeconds: status.cooldownRemainingSeconds,
+          };
+        }
+      }
+    }
+
+    // 2. Check Windows desktop executable match (when overlay covers blocked apps)
+    if (overlayAppAction === 'overlay' && block.apps.length > 0) {
+      for (const appExe of block.apps) {
+        if (appExe.toLowerCase() === procLower) {
+          return {
+            blockId: block.id,
+            blockName: block.name,
+            blockMode: block.mode,
+            matchedTarget: appExe,
+            targetType: 'app',
+            stateLabel: status.stateLabel,
+            detailText: status.detailText,
+            canStartSession: status.canStartSession,
+            sessionDurationMinutes: block.limitConfig.sessionDurationMinutes,
+            cooldownRemainingSeconds: status.cooldownRemainingSeconds,
+          };
+        }
+      }
+    }
+  }
+
+  return null;
 }

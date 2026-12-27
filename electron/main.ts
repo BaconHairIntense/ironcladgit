@@ -1,8 +1,12 @@
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, Tray } from 'electron';
 import path from 'node:path';
-import { evaluateEnforcement } from '../shared/engine';
+import {
+  evaluateEnforcement,
+  matchActiveWindowAgainstBlocks,
+} from '../shared/engine';
 import type {
   ActionResult,
+  ActiveWindowSnapshot,
   AppStateSnapshot,
   BlockRule,
   LockUpdatePayload,
@@ -11,6 +15,8 @@ import type {
   TerminatedProcessEvent,
 } from '../shared/types';
 import { WindowsEnforcer } from './enforcer';
+import { WindowsOverlayWatcher } from './overlayWatcher';
+import { BlackoutOverlayManager } from './overlayWindow';
 import { LocalConfigStore } from './store';
 
 let mainWindow: BrowserWindow | null = null;
@@ -18,6 +24,8 @@ let tray: Tray | null = null;
 let isQuitting = false;
 let store: LocalConfigStore;
 let enforcer: WindowsEnforcer;
+let overlayWatcher: WindowsOverlayWatcher;
+let overlayManager: BlackoutOverlayManager;
 let daemonTimer: NodeJS.Timeout | null = null;
 let enforcementInFlight = false;
 
@@ -32,9 +40,12 @@ let runtimeStatus: RuntimeStatus = {
   lastSyncAt: null,
   lastError: null,
   lastTerminatedProcesses: [],
+  overlayWatcherActive: false,
+  overlayCurrentlyVisible: false,
+  overlayMatchedTarget: null,
+  overlayMatchedBlockName: null,
 };
 
-// Programmatic 16x16 crisp studio amber-on-charcoal tray icon (no missing file dependencies)
 function createTrayIcon(): Electron.NativeImage {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
     <rect width="32" height="32" rx="6" fill="#171B21"/>
@@ -61,19 +72,91 @@ function broadcastState(): void {
   mainWindow.webContents.send('ironclad:state-changed', buildSnapshot());
 }
 
+function syncOverlayWatcherLifecycle(): void {
+  if (!store || !overlayWatcher || !overlayManager) return;
+  const method = store.getConfig().system.enforcementMethod;
+  const shouldWatch = method === 'overlay' || method === 'both';
+
+  if (shouldWatch) {
+    if (!overlayWatcher.isActive()) {
+      overlayWatcher.start();
+    }
+  } else {
+    if (overlayWatcher.isActive()) {
+      overlayWatcher.stop();
+    }
+    overlayManager.hide();
+  }
+}
+
+function evaluateOverlayForWindow(activeWin: ActiveWindowSnapshot | null): void {
+  if (!store || !overlayManager) return;
+
+  const cfg = store.getConfig();
+  const method = cfg.system.enforcementMethod;
+  const shouldOverlay = method === 'overlay' || method === 'both';
+
+  if (!shouldOverlay) {
+    overlayManager.hide();
+  } else if (!overlayManager.isPreviewActive()) {
+    const nowMs = Date.now();
+    const summary = evaluateEnforcement(cfg.blocks, cfg.limitStates, nowMs);
+    const match = matchActiveWindowAgainstBlocks(
+      activeWin,
+      cfg.blocks,
+      summary.blockStatuses,
+      cfg.system.overlayAppAction,
+    );
+
+    if (match && activeWin) {
+      overlayManager.showForMatch(match, activeWin, cfg.system.overlayCoverage);
+    } else {
+      overlayManager.hide();
+    }
+  }
+
+  const nextVisible = overlayManager.isVisible();
+  const nextTarget = overlayManager.getMatchedTarget();
+  const nextBlock = overlayManager.getMatchedBlockName();
+  const nextWatcherActive = overlayWatcher.isActive();
+
+  const changed =
+    runtimeStatus.overlayCurrentlyVisible !== nextVisible ||
+    runtimeStatus.overlayMatchedTarget !== nextTarget ||
+    runtimeStatus.overlayMatchedBlockName !== nextBlock ||
+    runtimeStatus.overlayWatcherActive !== nextWatcherActive;
+
+  if (changed) {
+    runtimeStatus = {
+      ...runtimeStatus,
+      overlayWatcherActive: nextWatcherActive,
+      overlayCurrentlyVisible: nextVisible,
+      overlayMatchedTarget: nextTarget,
+      overlayMatchedBlockName: nextBlock,
+    };
+    broadcastState();
+  }
+}
+
 function updateTrayMenu(): void {
   if (!tray) return;
   const cfg = store.getConfig();
   const summary = evaluateEnforcement(cfg.blocks, cfg.limitStates, Date.now());
   const locked = store.isLocked(Date.now());
+  const modeLabel =
+    cfg.system.enforcementMethod === 'overlay'
+      ? 'Blackout Overlay'
+      : cfg.system.enforcementMethod === 'both'
+        ? 'Overlay + System'
+        : 'System Policy';
 
   tray.setToolTip(
-    `Ironclad — ${summary.activeBlockCount} active block${summary.activeBlockCount === 1 ? '' : 's'}`,
+    `Ironclad (${modeLabel}) — ${summary.activeBlockCount} active block${summary.activeBlockCount === 1 ? '' : 's'}`,
   );
 
   const menu = Menu.buildFromTemplate([
     {
-      label: `Active Blocks: ${summary.activeBlockCount} (${summary.activeBlockedDomains.length} sites, ${summary.activeBlockedApps.length} apps)`,
+      label: `Mode: ${modeLabel} · ${summary.activeBlockCount} active`,
       enabled: false,
     },
     { type: 'separator' },
@@ -111,11 +194,18 @@ async function runEnforcementCycle(forceFileWrite: boolean = false): Promise<voi
     const cfg = store.getConfig();
     const summary = evaluateEnforcement(cfg.blocks, cfg.limitStates, nowMs);
 
+    syncOverlayWatcherLifecycle();
+    evaluateOverlayForWindow(overlayWatcher.getLastWindow());
+
     const report = await enforcer.syncEnforcement(
       summary.activeBlockedDomains,
       summary.activeBlockedApps,
       cfg.system.firefoxInstallPath,
-      forceFileWrite,
+      {
+        enforcementMethod: cfg.system.enforcementMethod,
+        overlayAppAction: cfg.system.overlayAppAction,
+        forceFileWrite,
+      },
     );
 
     const mergedTerminations: TerminatedProcessEvent[] = [
@@ -137,6 +227,10 @@ async function runEnforcementCycle(forceFileWrite: boolean = false): Promise<voi
       lastSyncAt: Date.now(),
       lastError: report.error,
       lastTerminatedProcesses: mergedTerminations,
+      overlayWatcherActive: overlayWatcher.isActive(),
+      overlayCurrentlyVisible: overlayManager.isVisible(),
+      overlayMatchedTarget: overlayManager.getMatchedTarget(),
+      overlayMatchedBlockName: overlayManager.getMatchedBlockName(),
     };
 
     updateTrayMenu();
@@ -221,6 +315,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle('ironclad:start-session', async (_event, blockId: string): Promise<ActionResult> => {
     const res = store.startSession(blockId);
     if (!res.ok) return { ok: false, error: res.error };
+    // Instantly re-evaluate overlay so the blackout disappears with zero latency
+    evaluateOverlayForWindow(overlayWatcher.getLastWindow());
     await runEnforcementCycle(true);
     return { ok: true, data: buildSnapshot() };
   });
@@ -228,6 +324,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle('ironclad:stop-session', async (_event, blockId: string): Promise<ActionResult> => {
     const res = store.stopSession(blockId);
     if (!res.ok) return { ok: false, error: res.error };
+    evaluateOverlayForWindow(overlayWatcher.getLastWindow());
     await runEnforcementCycle(true);
     return { ok: true, data: buildSnapshot() };
   });
@@ -292,6 +389,8 @@ function registerIpcHandlers(): void {
         app.setLoginItemSettings({ openAtLogin: partial.launchAtStartup });
       }
 
+      syncOverlayWatcherLifecycle();
+      evaluateOverlayForWindow(overlayWatcher.getLastWindow());
       await runEnforcementCycle(true);
       return { ok: true, data: buildSnapshot() };
     },
@@ -314,6 +413,12 @@ function registerIpcHandlers(): void {
     return { ok: true, data: buildSnapshot() };
   });
 
+  ipcMain.handle('ironclad:test-overlay', async (): Promise<ActionResult<null>> => {
+    const cfg = store.getConfig();
+    overlayManager.showTestPreview(cfg.system.overlayCoverage, 5);
+    return { ok: true, data: null };
+  });
+
   ipcMain.handle('ironclad:relaunch-admin', async (): Promise<ActionResult<null>> => {
     const res = await enforcer.relaunchAsAdministrator();
     if (res.ok) {
@@ -328,6 +433,30 @@ function registerIpcHandlers(): void {
     const cfg = store.getConfig();
     const detected = enforcer.detectFirefoxDirectory(cfg.system.firefoxInstallPath);
     return { ok: true, data: { path: detected.dir, exists: detected.exists } };
+  });
+
+  // Overlay window actions
+  ipcMain.handle('ironclad:overlay-start-session', async (_event, blockId: string) => {
+    const res = store.startSession(blockId);
+    if (res.ok) {
+      overlayManager.hide();
+      await runEnforcementCycle(true);
+      broadcastState();
+    }
+    return res;
+  });
+
+  ipcMain.handle('ironclad:overlay-open-main', async () => {
+    overlayManager.hide();
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  ipcMain.handle('ironclad:overlay-dismiss-preview', async () => {
+    overlayManager.dismissPreview();
   });
 }
 
@@ -346,6 +475,20 @@ if (!gotSingleInstanceLock) {
   app.whenReady().then(async () => {
     store = new LocalConfigStore(app.getPath('userData'));
     enforcer = new WindowsEnforcer();
+    overlayWatcher = new WindowsOverlayWatcher(app.getPath('userData'));
+    overlayManager = new BlackoutOverlayManager();
+
+    overlayWatcher.on('window', (win: ActiveWindowSnapshot | null) => {
+      evaluateOverlayForWindow(win);
+    });
+
+    overlayWatcher.on('status', (active: boolean) => {
+      runtimeStatus = {
+        ...runtimeStatus,
+        overlayWatcherActive: active,
+      };
+      broadcastState();
+    });
 
     runtimeStatus.configFilePath = store.filePath;
     runtimeStatus.hostsPath = enforcer.getHostsPath();
@@ -359,7 +502,9 @@ if (!gotSingleInstanceLock) {
       mainWindow?.focus();
     });
 
+    syncOverlayWatcherLifecycle();
     await runEnforcementCycle(true);
+
     daemonTimer = setInterval(() => {
       void runEnforcementCycle(false);
     }, 1500);
@@ -371,6 +516,8 @@ if (!gotSingleInstanceLock) {
       clearInterval(daemonTimer);
       daemonTimer = null;
     }
+    overlayWatcher?.stop();
+    overlayManager?.destroy();
   });
 
   app.on('window-all-closed', () => {

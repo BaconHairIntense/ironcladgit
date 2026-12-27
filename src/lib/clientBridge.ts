@@ -113,6 +113,10 @@ function createBrowserLocalAdapter(): ElectronAPI {
         lastSyncAt: null,
         lastError: null,
         lastTerminatedProcesses: [],
+        overlayWatcherActive: false,
+        overlayCurrentlyVisible: false,
+        overlayMatchedTarget: null,
+        overlayMatchedBlockName: null,
       },
     };
   };
@@ -448,8 +452,15 @@ function createBrowserLocalAdapter(): ElectronAPI {
     async forceSync(): Promise<ActionResult> {
       return {
         ok: false,
-        error: 'OS hosts and Firefox policies.json syncing runs inside the local Windows Electron app.',
+        error: 'OS enforcement syncing runs inside the local Windows Electron app.',
         data: buildSnapshot(),
+      };
+    },
+
+    async testOverlay(): Promise<ActionResult<null>> {
+      return {
+        ok: false,
+        error: 'Native Windows Blackout Overlay runs inside the local Windows Electron desktop app.',
       };
     },
 
