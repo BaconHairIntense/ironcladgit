@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import type { ActiveWindowSnapshot } from '../shared/types';
+import type { ActiveWindowSnapshot, OverlayWatcherState } from '../shared/types';
 
 export const OVERLAY_WINDOW_TITLE = 'Ironclad Blackout Overlay';
 
@@ -12,15 +12,33 @@ const WATCHER_PS_SCRIPT = `param(
   [int]$PollMs = 300
 )
 
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+# Use direct StreamWriter on stdout/stderr so headless GUI Electron processes
+# never throw "IOException: The handle is invalid" on [Console]::OutputEncoding.
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$outWriter = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput(), $utf8NoBom)
+$outWriter.AutoFlush = $true
+$errWriter = New-Object System.IO.StreamWriter([Console]::OpenStandardError(), $utf8NoBom)
+$errWriter.AutoFlush = $true
+
+function Emit-Line([string]$text) {
+  $outWriter.WriteLine($text)
+}
+
+function Emit-Error([string]$text) {
+  $errWriter.WriteLine($text)
+}
+
+Emit-Line '{"__stage":"loading_uia"}'
 
 try {
   Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
   Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
 } catch {
-  [Console]::Error.WriteLine("Failed to load UIAutomation assemblies: " + $_.Exception.Message)
+  Emit-Error ("Failed to load UIAutomation assemblies: " + $_.Exception.Message)
   exit 1
 }
+
+Emit-Line '{"__stage":"compiling_win32"}'
 
 $csharp = @'
 using System;
@@ -91,7 +109,7 @@ try {
   Add-Type -TypeDefinition $csharp -Language CSharp -ErrorAction Stop
   [IroncladWin32]::EnablePerMonitorDpi()
 } catch {
-  [Console]::Error.WriteLine("Failed to initialize Win32 helper: " + $_.Exception.Message)
+  Emit-Error ("Failed to compile Win32 helper: " + $_.Exception.Message)
   exit 1
 }
 
@@ -160,9 +178,7 @@ function Get-BrowserUrl([IntPtr]$hwnd, [string]$procBase) {
   return ""
 }
 
-# Signal to Node main process that UIAutomation & Win32 compiled cleanly
-[Console]::Out.WriteLine('{"__ready":true}')
-[Console]::Out.Flush()
+Emit-Line '{"__ready":true}'
 
 $lastTrackedHwnd = [IntPtr]::Zero
 $lastCachedHwnd = [IntPtr]::Zero
@@ -193,8 +209,7 @@ while ($true) {
     }
 
     if ($target -eq [IntPtr]::Zero -or -not [IroncladWin32]::IsWindowVisible($target)) {
-      [Console]::Out.WriteLine("null")
-      [Console]::Out.Flush()
+      Emit-Line "null"
       Start-Sleep -Milliseconds $PollMs
       continue
     }
@@ -254,11 +269,9 @@ while ($true) {
     }
 
     $json = $payloadObj | ConvertTo-Json -Compress -Depth 4
-    [Console]::Out.WriteLine($json)
-    [Console]::Out.Flush()
+    Emit-Line $json
   } catch {
-    [Console]::Out.WriteLine("null")
-    [Console]::Out.Flush()
+    Emit-Line "null"
   }
 
   Start-Sleep -Milliseconds $PollMs
@@ -277,10 +290,11 @@ function resolveWindowsPowerShellPath(): string {
 export class WindowsOverlayWatcher extends EventEmitter {
   private readonly scriptPath: string;
   private child: ChildProcess | null = null;
-  private running = false;
-  private ready = false;
+  private desiredRunning = false;
+  private state: OverlayWatcherState = 'stopped';
   private restartCount = 0;
   private restartTimer: NodeJS.Timeout | null = null;
+  private startupTimeout: NodeJS.Timeout | null = null;
   private lastWindow: ActiveWindowSnapshot | null = null;
   private lastError: string | null = null;
 
@@ -291,7 +305,11 @@ export class WindowsOverlayWatcher extends EventEmitter {
   }
 
   public isActive(): boolean {
-    return this.running && this.ready && this.child !== null && !this.child.killed;
+    return this.state === 'running' && this.child !== null && !this.child.killed;
+  }
+
+  public getState(): OverlayWatcherState {
+    return this.state;
   }
 
   public getLastError(): string | null {
@@ -302,56 +320,85 @@ export class WindowsOverlayWatcher extends EventEmitter {
     return this.lastWindow;
   }
 
-  public start(): void {
-    if (process.platform !== 'win32') {
-      return;
+  public getLastDetectedLabel(): string | null {
+    const win = this.lastWindow;
+    if (!win || !win.processName) return null;
+    if (win.isBrowser && win.url) {
+      return `${win.processName} · ${win.url}`;
     }
-    if (this.running && this.child && !this.child.killed) {
-      return;
+    if (win.title) {
+      return `${win.processName} · ${win.title.slice(0, 60)}`;
     }
-    this.running = true;
-    this.ready = false;
-    this.lastError = null;
-    this.restartCount = 0;
-    this.spawnWorker();
+    return win.processName;
   }
 
-  public restart(): void {
-    this.stop();
-    this.start();
+  private setState(nextState: OverlayWatcherState, errorMsg: string | null = this.lastError): void {
+    this.state = nextState;
+    this.lastError = errorMsg;
+    this.emit('status', this.isActive(), this.state, this.lastError);
   }
 
-  public stop(): void {
-    this.running = false;
-    this.ready = false;
-    this.lastWindow = null;
+  private clearTimers(): void {
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
     }
+    if (this.startupTimeout) {
+      clearTimeout(this.startupTimeout);
+      this.startupTimeout = null;
+    }
+  }
+
+  /**
+   * Starts the watcher if it is currently stopped.
+   * Does NOT interrupt an in-progress startup or wipe a failed error state.
+   */
+  public ensureStarted(): void {
+    if (process.platform !== 'win32') return;
+    if (this.desiredRunning) return;
+    this.desiredRunning = true;
+    this.restartCount = 0;
+    this.lastError = null;
+    this.spawnWorker();
+  }
+
+  /**
+   * Explicitly restarts the watcher (e.g., user clicked Sync Now / Restart Watcher).
+   */
+  public restart(): void {
+    this.stop();
+    this.ensureStarted();
+  }
+
+  public stop(): void {
+    this.desiredRunning = false;
+    this.lastWindow = null;
+    this.clearTimers();
     if (this.child) {
       try {
         this.child.kill();
       } catch {
-        // ignore if already exited
+        // ignore
       }
       this.child = null;
     }
-    this.emit('status', false, this.lastError);
+    this.setState('stopped', null);
   }
 
   private spawnWorker(): void {
-    if (!this.running) return;
+    if (!this.desiredRunning) return;
+    this.clearTimers();
 
     try {
       fs.writeFileSync(this.scriptPath, WATCHER_PS_SCRIPT, 'utf8');
     } catch (err) {
-      this.lastError =
+      const msg =
         err instanceof Error ? `Cannot write watcher script: ${err.message}` : 'Cannot write watcher script.';
-      this.emit('status', false, this.lastError);
+      this.setState('failed', msg);
       return;
     }
 
+    this.setState('spawning', null);
     const psExe = resolveWindowsPowerShellPath();
     let stderrBuffer = '';
 
@@ -361,8 +408,6 @@ export class WindowsOverlayWatcher extends EventEmitter {
         '-NoProfile',
         '-NonInteractive',
         '-Sta',
-        '-WindowStyle',
-        'Hidden',
         '-ExecutionPolicy',
         'Bypass',
         '-File',
@@ -379,19 +424,38 @@ export class WindowsOverlayWatcher extends EventEmitter {
     );
 
     this.child = child;
-    this.ready = false;
+
+    // Surface an explicit diagnostic if PowerShell hangs for >15 seconds without reaching ready
+    this.startupTimeout = setTimeout(() => {
+      if (this.child === child && this.state !== 'running') {
+        const detail = stderrBuffer
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find(Boolean);
+        this.setState(
+          'failed',
+          detail ||
+            `PowerShell watcher timed out during stage "${this.state}" (15s). Antivirus or PowerShell policy may be blocking script execution.`,
+        );
+        try {
+          child.kill();
+        } catch {
+          // ignore
+        }
+      }
+    }, 15000);
 
     if (child.stderr) {
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', (chunk: string) => {
-        stderrBuffer = `${stderrBuffer}${chunk}`.slice(-1000);
+        stderrBuffer = `${stderrBuffer}${chunk}`.slice(-1200);
         const firstLine = stderrBuffer
           .split(/\r?\n/)
           .map((l) => l.trim())
           .find(Boolean);
-        if (firstLine) {
+        if (firstLine && this.state !== 'running') {
           this.lastError = firstLine;
-          this.emit('status', this.isActive(), this.lastError);
+          this.emit('status', this.isActive(), this.state, this.lastError);
         }
       });
     }
@@ -401,32 +465,45 @@ export class WindowsOverlayWatcher extends EventEmitter {
       rl.on('line', (line) => {
         const trimmed = line.trim();
         if (!trimmed) return;
+
         if (trimmed === 'null') {
-          if (!this.ready) {
-            this.ready = true;
-            this.lastError = null;
-            this.emit('status', true, null);
+          if (this.state !== 'running') {
+            this.clearTimers();
+            this.restartCount = 0;
+            this.setState('running', null);
           }
           this.lastWindow = null;
           this.emit('window', null);
           return;
         }
+
         try {
-          const parsed = JSON.parse(trimmed) as Partial<ActiveWindowSnapshot> & { __ready?: boolean };
-          if (parsed.__ready) {
-            this.ready = true;
-            this.lastError = null;
-            this.restartCount = 0;
-            this.emit('status', true, null);
+          const parsed = JSON.parse(trimmed) as Partial<ActiveWindowSnapshot> & {
+            __ready?: boolean;
+            __stage?: string;
+          };
+
+          if (parsed.__stage === 'loading_uia' || parsed.__stage === 'compiling_win32') {
+            if (this.state !== 'running') {
+              this.setState(parsed.__stage, this.lastError);
+            }
             return;
           }
-          if (!this.ready) {
-            this.ready = true;
-            this.lastError = null;
-            this.emit('status', true, null);
+
+          if (parsed.__ready) {
+            this.clearTimers();
+            this.restartCount = 0;
+            this.setState('running', null);
+            return;
           }
+
+          if (this.state !== 'running') {
+            this.clearTimers();
+            this.restartCount = 0;
+            this.setState('running', null);
+          }
+
           this.lastWindow = parsed as ActiveWindowSnapshot;
-          this.restartCount = 0;
           this.emit('window', this.lastWindow);
         } catch {
           // Ignore non-JSON lines
@@ -438,24 +515,31 @@ export class WindowsOverlayWatcher extends EventEmitter {
       if (this.child === child) {
         this.child = null;
       }
-      this.ready = false;
+      this.clearTimers();
 
-      if (this.running) {
-        const errDetail = stderrBuffer
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .find(Boolean);
-        this.lastError = errDetail || `UI Automation watcher exited (code ${code ?? 'unknown'}).`;
+      if (!this.desiredRunning) {
+        this.setState('stopped', null);
+        return;
       }
 
-      this.emit('status', false, this.lastError);
+      const errDetail = stderrBuffer
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find(Boolean);
 
-      if (this.running && this.restartCount < 5) {
+      const finalMsg =
+        errDetail ||
+        this.lastError ||
+        `PowerShell watcher exited unexpectedly (exit code ${code ?? 'unknown'}).`;
+
+      if (this.restartCount < 2) {
         this.restartCount += 1;
-        const delayMs = Math.min(8000, 1000 * this.restartCount);
+        this.setState('failed', `${finalMsg} (retrying ${this.restartCount}/2...)`);
         this.restartTimer = setTimeout(() => {
           this.spawnWorker();
-        }, delayMs);
+        }, 2500);
+      } else {
+        this.setState('failed', finalMsg);
       }
     });
 
@@ -463,9 +547,8 @@ export class WindowsOverlayWatcher extends EventEmitter {
       if (this.child === child) {
         this.child = null;
       }
-      this.ready = false;
-      this.lastError = `Failed to launch PowerShell: ${err.message}`;
-      this.emit('status', false, this.lastError);
+      this.clearTimers();
+      this.setState('failed', `Failed to launch PowerShell (${psExe}): ${err.message}`);
     });
   }
 }

@@ -387,9 +387,9 @@ export function WindowsSetupView({
                     ? 'text-[#646E7D]'
                     : runtime.overlayWatcherActive
                       ? 'text-[#22C55E]'
-                      : runtime.overlayWatcherError
+                      : runtime.overlayWatcherState === 'failed' || runtime.overlayWatcherError
                         ? 'text-[#EF4444]'
-                        : 'text-[#8E98A8]'
+                        : 'text-[#F59E0B]'
                 }`}
               >
                 {!usesOverlay
@@ -397,15 +397,38 @@ export function WindowsSetupView({
                   : runtime.isElectron
                     ? runtime.overlayWatcherActive
                       ? 'Watching Firefox & Windows'
-                      : runtime.overlayWatcherError
-                        ? 'Failed (see error below)'
-                        : 'Starting...'
+                      : runtime.overlayWatcherState === 'failed'
+                        ? 'Failed (click Sync Now to retry)'
+                        : runtime.overlayWatcherState === 'loading_uia'
+                          ? 'Starting (loading UIAutomation)...'
+                          : runtime.overlayWatcherState === 'compiling_win32'
+                            ? 'Starting (initializing Win32)...'
+                            : 'Starting (spawning watcher)...'
                     : 'Active on Windows Electron'}
               </span>
             </div>
             {usesOverlay && runtime.overlayWatcherError && (
               <div className="p-2.5 rounded bg-[#EF4444]/10 border border-[#EF4444]/40 text-xs font-mono text-[#FCA5A5] break-words">
                 {runtime.overlayWatcherError}
+              </div>
+            )}
+            {usesOverlay && runtime.isElectron && (
+              <div className="flex items-center justify-between gap-4">
+                <span className="text-[#8E98A8]">Last Foreground Window</span>
+                <span
+                  className="font-mono text-[#CBD2DC] truncate max-w-[260px]"
+                  title={runtime.overlayLastDetected ?? 'Waiting for focus event'}
+                >
+                  {runtime.overlayLastDetected ?? 'Waiting...'}
+                </span>
+              </div>
+            )}
+            {!usesSystemFiles && runtime.isElectron && runtime.systemFilesHaveIroncladBlocks && (
+              <div className="p-2.5 rounded bg-[#F59E0B]/10 border border-[#F59E0B]/40 text-xs text-[#FDE68A] leading-relaxed">
+                Leftover Ironclad blocks were detected in Windows hosts or Firefox policies.json.
+                Make sure no older Ironclad instance is still running in the System Tray, then run
+                as Administrator and click <span className="font-semibold">Sync Now</span> to clear
+                them.
               </div>
             )}
             <div className="flex items-center justify-between gap-4">

@@ -114,10 +114,13 @@ function createBrowserLocalAdapter(): ElectronAPI {
         lastError: null,
         lastTerminatedProcesses: [],
         overlayWatcherActive: false,
+        overlayWatcherState: 'stopped',
         overlayWatcherError: null,
+        overlayLastDetected: null,
         overlayCurrentlyVisible: false,
         overlayMatchedTarget: null,
         overlayMatchedBlockName: null,
+        systemFilesHaveIroncladBlocks: false,
       },
     };
   };

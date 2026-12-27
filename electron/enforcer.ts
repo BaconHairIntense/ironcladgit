@@ -6,6 +6,7 @@ import {
   buildFirefoxPoliciesPayload,
   DEFAULT_FIREFOX_DIR,
   DEFAULT_WINDOWS_HOSTS_PATH,
+  HOSTS_BEGIN_MARKER,
   mergeHostsFileContent,
   PROTECTED_SYSTEM_PROCESSES,
 } from '../shared/engine';
@@ -20,6 +21,7 @@ export interface SyncReport {
   isAdmin: boolean;
   terminated: TerminatedProcessEvent[];
   error: string | null;
+  systemFilesHaveIroncladBlocks: boolean;
 }
 
 export class WindowsEnforcer {
@@ -213,6 +215,37 @@ export class WindowsEnforcer {
     return terminated;
   }
 
+  public inspectSystemFilesHaveBlocks(firefoxDir: string): boolean {
+    try {
+      const hostsPath = this.getHostsPath();
+      if (fs.existsSync(hostsPath)) {
+        const hostsText = fs.readFileSync(hostsPath, 'utf8');
+        if (hostsText.includes(HOSTS_BEGIN_MARKER)) {
+          return true;
+        }
+      }
+    } catch {
+      // ignore read errors
+    }
+
+    try {
+      const policyPath = this.getFirefoxPolicyPath(firefoxDir);
+      if (fs.existsSync(policyPath)) {
+        const parsed = JSON.parse(fs.readFileSync(policyPath, 'utf8')) as {
+          policies?: { WebsiteFilter?: { Block?: unknown[] } };
+        };
+        const blockList = parsed?.policies?.WebsiteFilter?.Block;
+        if (Array.isArray(blockList) && blockList.length > 0) {
+          return true;
+        }
+      }
+    } catch {
+      // ignore read/parse errors
+    }
+
+    return false;
+  }
+
   public async syncEnforcement(
     activeDomains: string[],
     activeApps: string[],
@@ -253,15 +286,19 @@ export class WindowsEnforcer {
           error = err instanceof Error ? err.message : String(err);
         }
       } else {
-        // Pure overlay mode: best-effort cleanup of any previously written Ironclad entries
-        // without surfacing an Admin error if running unprivileged.
+        // Pure overlay mode: independently clear hosts and Firefox policies.json
+        // so a permission failure on one never blocks cleanup of the other.
         try {
           await this.syncHostsFile([]);
-          if (firefoxDetection.exists) {
-            this.syncFirefoxPolicies([], firefoxDetection.dir);
-          }
         } catch {
-          // Non-fatal in overlay mode (no Admin privileges required)
+          // Non-fatal in overlay mode
+        }
+        if (firefoxDetection.exists) {
+          try {
+            this.syncFirefoxPolicies([], firefoxDetection.dir);
+          } catch {
+            // Non-fatal in overlay mode
+          }
         }
         this.lastAppliedDomainsKey = domainsKey;
         this.lastAppliedFirefoxPath = firefoxDetection.dir;
@@ -282,6 +319,8 @@ export class WindowsEnforcer {
       }
     }
 
+    const systemFilesHaveIroncladBlocks = this.inspectSystemFilesHaveBlocks(firefoxDetection.dir);
+
     return {
       hostsPath,
       firefoxPolicyPath,
@@ -289,6 +328,7 @@ export class WindowsEnforcer {
       isAdmin,
       terminated,
       error,
+      systemFilesHaveIroncladBlocks,
     };
   }
 

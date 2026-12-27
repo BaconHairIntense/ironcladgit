@@ -10,6 +10,7 @@ import type {
   AppStateSnapshot,
   BlockRule,
   LockUpdatePayload,
+  OverlayWatcherState,
   RuntimeStatus,
   SystemConfig,
   TerminatedProcessEvent,
@@ -41,10 +42,13 @@ let runtimeStatus: RuntimeStatus = {
   lastError: null,
   lastTerminatedProcesses: [],
   overlayWatcherActive: false,
+  overlayWatcherState: 'stopped',
   overlayWatcherError: null,
+  overlayLastDetected: null,
   overlayCurrentlyVisible: false,
   overlayMatchedTarget: null,
   overlayMatchedBlockName: null,
+  systemFilesHaveIroncladBlocks: false,
 };
 
 function createTrayIcon(): Electron.NativeImage {
@@ -79,11 +83,9 @@ function syncOverlayWatcherLifecycle(): void {
   const shouldWatch = method === 'overlay' || method === 'both';
 
   if (shouldWatch) {
-    if (!overlayWatcher.isActive()) {
-      overlayWatcher.start();
-    }
+    overlayWatcher.ensureStarted();
   } else {
-    if (overlayWatcher.isActive()) {
+    if (overlayWatcher.getState() !== 'stopped') {
       overlayWatcher.stop();
     }
     overlayManager.hide();
@@ -120,20 +122,26 @@ function evaluateOverlayForWindow(activeWin: ActiveWindowSnapshot | null): void 
   const nextTarget = overlayManager.getMatchedTarget();
   const nextBlock = overlayManager.getMatchedBlockName();
   const nextWatcherActive = overlayWatcher.isActive();
+  const nextWatcherState = overlayWatcher.getState();
   const nextWatcherError = overlayWatcher.getLastError();
+  const nextLastDetected = overlayWatcher.getLastDetectedLabel();
 
   const changed =
     runtimeStatus.overlayCurrentlyVisible !== nextVisible ||
     runtimeStatus.overlayMatchedTarget !== nextTarget ||
     runtimeStatus.overlayMatchedBlockName !== nextBlock ||
     runtimeStatus.overlayWatcherActive !== nextWatcherActive ||
-    runtimeStatus.overlayWatcherError !== nextWatcherError;
+    runtimeStatus.overlayWatcherState !== nextWatcherState ||
+    runtimeStatus.overlayWatcherError !== nextWatcherError ||
+    runtimeStatus.overlayLastDetected !== nextLastDetected;
 
   if (changed) {
     runtimeStatus = {
       ...runtimeStatus,
       overlayWatcherActive: nextWatcherActive,
+      overlayWatcherState: nextWatcherState,
       overlayWatcherError: nextWatcherError,
+      overlayLastDetected: nextLastDetected,
       overlayCurrentlyVisible: nextVisible,
       overlayMatchedTarget: nextTarget,
       overlayMatchedBlockName: nextBlock,
@@ -219,6 +227,8 @@ async function runEnforcementCycle(forceFileWrite: boolean = false): Promise<voi
 
     const errorChanged = runtimeStatus.lastError !== report.error;
     const adminChanged = runtimeStatus.isAdmin !== report.isAdmin;
+    const staleChanged =
+      runtimeStatus.systemFilesHaveIroncladBlocks !== report.systemFilesHaveIroncladBlocks;
 
     runtimeStatus = {
       isElectron: true,
@@ -232,15 +242,25 @@ async function runEnforcementCycle(forceFileWrite: boolean = false): Promise<voi
       lastError: report.error,
       lastTerminatedProcesses: mergedTerminations,
       overlayWatcherActive: overlayWatcher.isActive(),
+      overlayWatcherState: overlayWatcher.getState(),
       overlayWatcherError: overlayWatcher.getLastError(),
+      overlayLastDetected: overlayWatcher.getLastDetectedLabel(),
       overlayCurrentlyVisible: overlayManager.isVisible(),
       overlayMatchedTarget: overlayManager.getMatchedTarget(),
       overlayMatchedBlockName: overlayManager.getMatchedBlockName(),
+      systemFilesHaveIroncladBlocks: report.systemFilesHaveIroncladBlocks,
     };
 
     updateTrayMenu();
 
-    if (stateMutated || forceFileWrite || report.terminated.length > 0 || errorChanged || adminChanged) {
+    if (
+      stateMutated ||
+      forceFileWrite ||
+      report.terminated.length > 0 ||
+      errorChanged ||
+      adminChanged ||
+      staleChanged
+    ) {
       broadcastState();
     }
   } finally {
@@ -491,14 +511,18 @@ if (!gotSingleInstanceLock) {
       evaluateOverlayForWindow(win);
     });
 
-    overlayWatcher.on('status', (active: boolean, errorMsg: string | null) => {
-      runtimeStatus = {
-        ...runtimeStatus,
-        overlayWatcherActive: active,
-        overlayWatcherError: errorMsg,
-      };
-      broadcastState();
-    });
+    overlayWatcher.on(
+      'status',
+      (active: boolean, state: OverlayWatcherState, errorMsg: string | null) => {
+        runtimeStatus = {
+          ...runtimeStatus,
+          overlayWatcherActive: active,
+          overlayWatcherState: state,
+          overlayWatcherError: errorMsg,
+        };
+        broadcastState();
+      },
+    );
 
     runtimeStatus.configFilePath = store.filePath;
     runtimeStatus.hostsPath = enforcer.getHostsPath();

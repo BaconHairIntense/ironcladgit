@@ -129,6 +129,14 @@ export interface OverlayMatchResult {
   cooldownRemainingSeconds: number;
 }
 
+export type OverlayWatcherState =
+  | 'stopped'
+  | 'spawning'
+  | 'loading_uia'
+  | 'compiling_win32'
+  | 'running'
+  | 'failed';
+
 export interface RuntimeStatus {
   isElectron: boolean;
   platform: string;
@@ -141,10 +149,13 @@ export interface RuntimeStatus {
   lastError: string | null;
   lastTerminatedProcesses: TerminatedProcessEvent[];
   overlayWatcherActive: boolean;
+  overlayWatcherState: OverlayWatcherState;
   overlayWatcherError: string | null;
+  overlayLastDetected: string | null;
   overlayCurrentlyVisible: boolean;
   overlayMatchedTarget: string | null;
   overlayMatchedBlockName: string | null;
+  systemFilesHaveIroncladBlocks: boolean;
 }
 
 export interface RunningProcess {
