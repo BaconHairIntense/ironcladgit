@@ -12,6 +12,7 @@ const electronAPI: ElectronAPI = {
   generatePassphraseChallenge: () => ipcRenderer.invoke('ironclad:generate-passphrase'),
   verifyUnlock: (payload) => ipcRenderer.invoke('ironclad:verify-unlock', payload),
   startDelayUnlock: () => ipcRenderer.invoke('ironclad:start-delay-unlock'),
+  restartDelayUnlock: () => ipcRenderer.invoke('ironclad:restart-delay-unlock'),
   cancelDelayUnlock: () => ipcRenderer.invoke('ironclad:cancel-delay-unlock'),
   lockNow: () => ipcRenderer.invoke('ironclad:lock-now'),
   updateSystemConfig: (partial) => ipcRenderer.invoke('ironclad:update-system', partial),

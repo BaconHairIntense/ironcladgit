@@ -202,7 +202,17 @@ async function runEnforcementCycle(forceFileWrite: boolean = false): Promise<voi
 
   try {
     const nowMs = Date.now();
-    const stateMutated = store.reconcile(nowMs);
+    // If a delayed unlock countdown is running and Ironclad is not focused, keep restarting it
+    // so tabbing out prevents the timer from ticking down in the background.
+    let delayRestarted = false;
+    if (
+      store.hasPendingDelayUnlock() &&
+      (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused())
+    ) {
+      const res = store.restartDelayUnlock();
+      delayRestarted = res.restarted;
+    }
+    const stateMutated = store.reconcile(nowMs) || delayRestarted;
     const cfg = store.getConfig();
     const summary = evaluateEnforcement(cfg.blocks, cfg.limitStates, nowMs);
 
@@ -292,7 +302,19 @@ function createMainWindow(): void {
     void mainWindow.loadFile(path.join(__dirname, '..', '..', 'dist', 'index.html'));
   }
 
+  const handleWindowUnfocused = () => {
+    const res = store.restartDelayUnlock();
+    if (res.restarted) {
+      broadcastState();
+    }
+  };
+
+  mainWindow.on('blur', handleWindowUnfocused);
+  mainWindow.on('minimize', handleWindowUnfocused);
+  mainWindow.on('hide', handleWindowUnfocused);
+
   mainWindow.on('close', (event) => {
+    handleWindowUnfocused();
     const cfg = store.getConfig();
     if (!isQuitting && cfg.system.minimizeToTrayOnClose) {
       event.preventDefault();
@@ -386,6 +408,14 @@ function registerIpcHandlers(): void {
     const res = store.startDelayUnlock();
     if (!res.ok) return { ok: false, error: res.error };
     broadcastState();
+    return { ok: true, data: buildSnapshot() };
+  });
+
+  ipcMain.handle('ironclad:restart-delay-unlock', async (): Promise<ActionResult> => {
+    const res = store.restartDelayUnlock();
+    if (res.restarted) {
+      broadcastState();
+    }
     return { ok: true, data: buildSnapshot() };
   });
 

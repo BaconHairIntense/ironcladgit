@@ -32,26 +32,25 @@ export function TopBar({
         </span>
       </div>
 
-      <div className="flex items-center shrink-0">
-        {isLocked ? (
+      <div className="flex items-center gap-2.5 shrink-0">
+        {isLocked && (
           <button
             type="button"
             onClick={onOpenUnlock}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-medium bg-[#1E232B] hover:bg-[#262C36] text-[#F59E0B] border border-[#343C49] transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md text-xs font-medium bg-[#1E232B] hover:bg-[#262C36] text-[#F59E0B] border border-[#343C49] transition-colors whitespace-nowrap shrink-0"
           >
             <Lock className="w-3.5 h-3.5" />
             <span>Unlock Settings</span>
           </button>
-        ) : (
-          <button
-            type="button"
-            onClick={onCreateBlock}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold bg-[#F59E0B] hover:bg-[#D97706] text-[#0D0F12] transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-            <span>New Block</span>
-          </button>
         )}
+        <button
+          type="button"
+          onClick={onCreateBlock}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-md text-xs font-semibold bg-[#F59E0B] hover:bg-[#D97706] text-[#0D0F12] transition-colors whitespace-nowrap shrink-0"
+        >
+          <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+          <span>New Block</span>
+        </button>
       </div>
     </header>
   );

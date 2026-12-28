@@ -238,10 +238,10 @@ export function BlocksView({
           <div>
             <button
               type="button"
-              onClick={isLocked ? onOpenUnlock : onCreateBlock}
+              onClick={onCreateBlock}
               className="px-4 py-2.5 rounded-md text-xs font-semibold bg-[#F59E0B] hover:bg-[#D97706] text-[#0D0F12] transition-colors whitespace-nowrap"
             >
-              {isLocked ? 'Unlock Settings to Create Block' : 'Create First Block'}
+              Create First Block
             </button>
           </div>
         </div>

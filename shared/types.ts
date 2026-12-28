@@ -226,6 +226,7 @@ export interface ElectronAPI {
   generatePassphraseChallenge: () => Promise<ActionResult<{ passphrase: string }>>;
   verifyUnlock: (payload: { pin?: string; passphrase?: string }) => Promise<ActionResult>;
   startDelayUnlock: () => Promise<ActionResult>;
+  restartDelayUnlock: () => Promise<ActionResult>;
   cancelDelayUnlock: () => Promise<ActionResult>;
   lockNow: () => Promise<ActionResult>;
   updateSystemConfig: (partial: Partial<SystemConfig>) => Promise<ActionResult>;

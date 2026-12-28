@@ -138,8 +138,11 @@ function createBrowserLocalAdapter(): ElectronAPI {
     async saveBlock(input: Omit<BlockRule, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): Promise<ActionResult> {
       const nowMs = Date.now();
       reconcileRuntimeState(config, nowMs);
-      if (isSettingsCurrentlyLocked(config.lock, nowMs)) {
-        return { ok: false, error: 'Settings are locked. Unlock settings before editing blocks.' };
+      if (input.id && isSettingsCurrentlyLocked(config.lock, nowMs)) {
+        return {
+          ok: false,
+          error: 'Settings are locked. Unlock settings before editing existing blocks.',
+        };
       }
 
       const name = input.name.trim();
@@ -412,6 +415,22 @@ function createBrowserLocalAdapter(): ElectronAPI {
       const snap = buildSnapshot();
       emit();
       return { ok: true, data: snap };
+    },
+
+    async restartDelayUnlock(): Promise<ActionResult> {
+      const nowMs = Date.now();
+      if (
+        config.lock.enabled &&
+        config.lock.method === 'delay' &&
+        config.lock.pendingUnlockAt !== null
+      ) {
+        config.lock.pendingUnlockAt = nowMs + config.lock.delayMinutes * 60 * 1000;
+        saveConfig();
+        const snap = buildSnapshot();
+        emit();
+        return { ok: true, data: snap };
+      }
+      return { ok: true, data: buildSnapshot() };
     },
 
     async cancelDelayUnlock(): Promise<ActionResult> {

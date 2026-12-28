@@ -115,8 +115,11 @@ export class LocalConfigStore {
   ): { ok: boolean; error?: string } {
     const nowMs = Date.now();
     this.reconcile(nowMs);
-    if (this.isLocked(nowMs)) {
-      return { ok: false, error: 'Settings are locked. Unlock settings before editing blocks.' };
+    if (input.id && this.isLocked(nowMs)) {
+      return {
+        ok: false,
+        error: 'Settings are locked. Unlock settings before editing existing blocks.',
+      };
     }
 
     const name = input.name.trim();
@@ -420,6 +423,22 @@ export class LocalConfigStore {
     lock.pendingUnlockAt = nowMs + lock.delayMinutes * 60 * 1000;
     this.saveToDisk();
     return { ok: true };
+  }
+
+  public hasPendingDelayUnlock(): boolean {
+    const lock = this.config.lock;
+    return lock.enabled && lock.method === 'delay' && lock.pendingUnlockAt !== null;
+  }
+
+  public restartDelayUnlock(): { ok: boolean; restarted: boolean; error?: string } {
+    const nowMs = Date.now();
+    const lock = this.config.lock;
+    if (!lock.enabled || lock.method !== 'delay' || lock.pendingUnlockAt === null) {
+      return { ok: true, restarted: false };
+    }
+    lock.pendingUnlockAt = nowMs + lock.delayMinutes * 60 * 1000;
+    this.saveToDisk();
+    return { ok: true, restarted: true };
   }
 
   public cancelDelayUnlock(): { ok: boolean; error?: string } {

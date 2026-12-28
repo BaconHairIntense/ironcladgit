@@ -106,7 +106,7 @@ export function SettingsLockView({
     setFeedback({
       type: 'success',
       text: enabled
-        ? 'Settings Lock armed. Block creation, edits, and deletions now require verification.'
+        ? 'Settings Lock armed. Editing, pausing, or deleting existing blocks now requires verification (adding new blocks remains allowed).'
         : 'Settings Lock disabled.',
     });
   };
@@ -133,7 +133,7 @@ export function SettingsLockView({
 
           <p className="text-xs text-[#8E98A8]">
             {!lock.enabled
-              ? 'Anyone with access to this desktop can add, pause, or delete blocks.'
+              ? 'Anyone with access to this desktop can add, edit, pause, or delete blocks.'
               : lock.isLocked
                 ? `Protected via ${
                     lock.method === 'pin'
@@ -141,7 +141,7 @@ export function SettingsLockView({
                       : lock.method === 'passphrase'
                         ? `Randomized ${lock.passphraseLength}-char Passphrase`
                         : `${lock.delayMinutes}-minute Delayed Unlock Timer`
-                  }. Editing blocks and quitting from tray are restricted.`
+                  }. Editing or deleting existing blocks and quitting from tray are restricted — adding new blocks is still allowed.`
                 : `Configuration is open for ${formatDurationCompact(remainingUnlockSec)} before re-locking automatically.`}
           </p>
 
@@ -194,8 +194,8 @@ export function SettingsLockView({
           <div>
             <h3 className="text-sm font-semibold text-[#F1F3F5]">Require Lock to Modify Blocks</h3>
             <p className="text-xs text-[#8E98A8] mt-0.5">
-              Prevents impulsive pausing, editing, deleting blocks, or changing Windows enforcement
-              paths.
+              Prevents impulsive pausing, editing, or deleting existing blocks, or changing Windows
+              enforcement settings. Adding new blocks stays enabled.
             </p>
           </div>
           <button
@@ -245,7 +245,7 @@ export function SettingsLockView({
                 {
                   id: 'delay' as const,
                   title: 'Delayed Unlock Timer',
-                  desc: 'Must wait out a mandatory cooldown timer before settings open.',
+                  desc: 'Must keep Ironclad focused for the full countdown — tabbing out restarts it.',
                   icon: Clock,
                 },
               ]
@@ -380,8 +380,8 @@ export function SettingsLockView({
                 ))}
               </div>
               <p className="text-xs text-[#8E98A8]">
-                Delay timestamps are persisted in config.json so restarting Ironclad or rebooting
-                Windows does not bypass the waiting period.
+                Ironclad must stay focused for the entire waiting period. Tabbing out, minimizing,
+                or closing the window automatically restarts the countdown.
               </p>
             </div>
           )}

@@ -7,11 +7,18 @@ import { getClientBridge } from '../lib/clientBridge';
 interface UnlockModalProps {
   lock: PublicLockState;
   nowMs: number;
+  wasRestartedByBlur?: boolean;
   onClose: () => void;
   onUnlocked: () => void;
 }
 
-export function UnlockModal({ lock, nowMs, onClose, onUnlocked }: UnlockModalProps) {
+export function UnlockModal({
+  lock,
+  nowMs,
+  wasRestartedByBlur = false,
+  onClose,
+  onUnlocked,
+}: UnlockModalProps) {
   const [pinInput, setPinInput] = useState('');
   const [challengePhrase, setChallengePhrase] = useState<string | null>(null);
   const [phraseInput, setPhraseInput] = useState('');
@@ -248,14 +255,20 @@ export function UnlockModal({ lock, nowMs, onClose, onUnlocked }: UnlockModalPro
               {remainingDelaySec > 0 ? (
                 <>
                   <p className="text-xs text-[#8E98A8] leading-relaxed">
-                    Delayed unlock is in progress. Settings will open automatically for{' '}
-                    {lock.unlockDurationMinutes} minutes when the timer reaches zero.
+                    Keep Ironclad focused for the full countdown. Tabbing out or minimizing the app
+                    restarts the timer. Settings will open for {lock.unlockDurationMinutes} minutes
+                    when it reaches zero.
                   </p>
-                  <div className="py-6 rounded-md bg-[#12151A] border border-[#262C36] text-center space-y-1">
+                  <div className="py-6 px-4 rounded-md bg-[#12151A] border border-[#262C36] text-center space-y-1.5">
                     <div className="text-xs text-[#8E98A8]">Time remaining</div>
                     <div className="text-3xl font-mono font-semibold tabular-nums text-[#F59E0B]">
                       {formatDurationCompact(remainingDelaySec)}
                     </div>
+                    {wasRestartedByBlur && (
+                      <div className="pt-1 text-xs text-[#FCA5A5]">
+                        Timer restarted because Ironclad lost focus.
+                      </div>
+                    )}
                   </div>
                   <div className="flex justify-end gap-2">
                     <button
@@ -281,8 +294,8 @@ export function UnlockModal({ lock, nowMs, onClose, onUnlocked }: UnlockModalPro
                     <span className="text-[#F1F3F5] font-mono tabular-nums">
                       {lock.delayMinutes} minutes
                     </span>
-                    . Once started, the countdown runs continuously in the background until it
-                    finishes or you cancel it.
+                    . Keep Ironclad focused for the entire countdown — tabbing out or minimizing
+                    restarts the timer from the beginning.
                   </p>
                   {error && <p className="text-xs text-[#EF4444]">{error}</p>}
                   <div className="flex justify-end gap-2">

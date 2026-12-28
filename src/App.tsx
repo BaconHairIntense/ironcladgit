@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { evaluateEnforcement } from '../shared/engine';
 import type {
   AppStateSnapshot,
@@ -26,6 +26,8 @@ export default function App() {
     block: null,
   });
   const [unlockModalOpen, setUnlockModalOpen] = useState(false);
+  const [delayRestartedByBlur, setDelayRestartedByBlur] = useState(false);
+  const tabbedOutWhilePendingRef = useRef(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const showToast = useCallback((type: 'ok' | 'err', text: string) => {
@@ -51,14 +53,89 @@ export default function App() {
     return () => unsubscribe();
   }, [bridge, refreshState]);
 
+  const isDelayUnlockPending = Boolean(
+    snapshot &&
+      snapshot.lock.enabled &&
+      snapshot.lock.isLocked &&
+      snapshot.lock.method === 'delay' &&
+      snapshot.lock.pendingUnlockAt !== null,
+  );
+
+  // Clear the "restarted by blur" notice once no delayed unlock is pending
+  useEffect(() => {
+    if (!isDelayUnlockPending) {
+      setDelayRestartedByBlur(false);
+      tabbedOutWhilePendingRef.current = false;
+    }
+  }, [isDelayUnlockPending]);
+
+  // Restart delayed unlock timer whenever the user tabs out of or minimizes Ironclad
+  useEffect(() => {
+    if (!isDelayUnlockPending) return;
+
+    const triggerRestart = async (notify: boolean) => {
+      const res = await bridge.restartDelayUnlock();
+      if (res.ok && res.data) {
+        setSnapshot(res.data);
+        setNowMs(Date.now());
+      }
+      if (notify) {
+        setDelayRestartedByBlur(true);
+        showToast('err', 'Delayed unlock timer restarted because you tabbed out.');
+      }
+    };
+
+    const handleBlur = () => {
+      tabbedOutWhilePendingRef.current = true;
+      void triggerRestart(true);
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        tabbedOutWhilePendingRef.current = true;
+        void triggerRestart(true);
+      } else if (tabbedOutWhilePendingRef.current) {
+        tabbedOutWhilePendingRef.current = false;
+        void triggerRestart(true);
+      }
+    };
+
+    const handleFocus = () => {
+      if (tabbedOutWhilePendingRef.current) {
+        tabbedOutWhilePendingRef.current = false;
+        void triggerRestart(true);
+      }
+    };
+
+    window.addEventListener('blur', handleBlur);
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [isDelayUnlockPending, bridge, showToast]);
+
   // 1-second clock tick for live session timers, cooldown timers, and delay unlock countdowns
   useEffect(() => {
     const interval = setInterval(() => {
       const current = Date.now();
       setNowMs(current);
 
-      // Trigger authoritative state reconciliation if a timer just crossed its boundary
       if (snapshot) {
+        // Keep restarting the delay timer while unfocused so it never ticks down in the background
+        if (isDelayUnlockPending && (!document.hasFocus() || document.hidden)) {
+          tabbedOutWhilePendingRef.current = true;
+          void bridge.restartDelayUnlock().then((res) => {
+            if (res.ok && res.data) {
+              setSnapshot(res.data);
+            }
+          });
+          return;
+        }
+
+        // Trigger authoritative state reconciliation if a timer just crossed its boundary
         const needsReconcile =
           (snapshot.lock.unlockedUntil !== null && current >= snapshot.lock.unlockedUntil) ||
           (snapshot.lock.pendingUnlockAt !== null && current >= snapshot.lock.pendingUnlockAt) ||
@@ -73,7 +150,7 @@ export default function App() {
       }
     }, 1000);
     return () => clearInterval(interval);
-  }, [snapshot, refreshState]);
+  }, [snapshot, isDelayUnlockPending, bridge, refreshState]);
 
   const enforcementSummary = useMemo(() => {
     if (!snapshot) {
@@ -89,10 +166,6 @@ export default function App() {
   }, [snapshot, nowMs]);
 
   const handleOpenCreate = () => {
-    if (snapshot?.lock.isLocked) {
-      setUnlockModalOpen(true);
-      return;
-    }
     setEditorState({ open: true, block: null });
   };
 
@@ -274,6 +347,7 @@ export default function App() {
         <UnlockModal
           lock={snapshot.lock}
           nowMs={nowMs}
+          wasRestartedByBlur={delayRestartedByBlur}
           onClose={() => setUnlockModalOpen(false)}
           onUnlocked={() => {
             setUnlockModalOpen(false);
