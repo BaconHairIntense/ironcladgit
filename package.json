@@ -1,7 +1,7 @@
 {
   "name": "ironclad",
   "private": true,
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Local Windows desktop productivity blocker with Firefox policies, hosts enforcement, and process termination",
   "type": "module",
   "main": "dist-electron/electron/main.js",
@@ -13,7 +13,8 @@
     "dist:win": "npm run build && npm run build:electron && electron-builder --win nsis --config electron-builder.json",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-electron release server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+"publish": "npm run build && npm run build:electron && electron-builder --win nsis --config electron-builder.json -p always"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
@@ -35,15 +36,5 @@
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
     "wait-on": "^9.5.1"
-  },
-"build": {
-    "publish": [
-      {
-        "provider": "github",
-        "owner": "BaconHairIntense",
-        "repo": "ironcladgit"
-      }
-    ]
   }
 }
-

@@ -28,5 +28,13 @@
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true,
     "shortcutName": "Ironclad"
+  },
+  "publish": [
+  {
+    "provider": "github",
+    "owner": "BaconHairIntense",
+    "repo": "ironcladgit",
+    "releaseType": "release"
   }
+]
 }

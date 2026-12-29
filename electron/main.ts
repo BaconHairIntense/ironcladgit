@@ -1,3 +1,4 @@
+import { autoUpdater } from 'electron-updater';
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, Tray } from 'electron';
 import path from 'node:path';
 import {
@@ -532,6 +533,9 @@ if (!gotSingleInstanceLock) {
   });
 
   app.whenReady().then(async () => {
+  if (app.isPackaged) {
+  autoUpdater.checkForUpdatesAndNotify();
+}
     store = new LocalConfigStore(app.getPath('userData'));
     enforcer = new WindowsEnforcer();
     overlayWatcher = new WindowsOverlayWatcher(app.getPath('userData'));
